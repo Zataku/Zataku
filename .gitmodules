@@ -14,3 +14,6 @@
 [submodule "digicam-desktop"]
 	path = digicam-desktop
 	url = https://github.com/Zataku/digicam-desktop.git
+[submodule "navpad-light"]
+	path = navpad-light
+	url = https://github.com/Zataku/navpad-light.git
