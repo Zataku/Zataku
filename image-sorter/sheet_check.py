@@ -1,13 +1,16 @@
 """The live Acrelec Assets Draft sheet (McDonald's tab) and how many QA photos each unit has.
 
 Every Preview/Sort downloads the tab as CSV (the sheet is shared "anyone with the link
-can view", so no sign-in is needed) and saves a copy as stores.csv beside the program.
-If the download fails, the saved copy is used instead.
+can view", so no sign-in is needed) and saves a copy as stores.csv in the program's
+settings folder (%LOCALAPPDATA%\\ImageSorter). If the download fails, that copy is used.
 
-The sheet's link is kept out of the code: put it in sheet_url.txt beside the program
-(one line, the tab's CSV export link, e.g.
-https://docs.google.com/spreadsheets/d/<sheet id>/gviz/tq?tqx=out:csv&gid=<tab id>).
-Don't commit that file: anyone with the link can read the sheet.
+The sheet's link is kept out of the code, in sheet_url.txt (one line: the tab's link,
+either its normal ".../edit#gid=<tab id>" address or the CSV export link). Don't commit
+that file: anyone with the link can read the sheet. The program looks for it:
+  1. beside the program (to override the built-in one)
+  2. in the settings folder
+  3. built into ImageSorter.exe: build_windows.bat bundles sheet_url.txt when it's in
+     the source folder, so the .exe needs no files beside it.
 
 Rules (the same as the manual checks):
   - rows with Status Cancelled or N/A are skipped
@@ -17,6 +20,7 @@ Rules (the same as the manual checks):
 """
 import csv
 import io
+import os
 import re
 import sys
 import urllib.request
@@ -36,6 +40,19 @@ NEEDED = 2
 
 def app_dir():
     return Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
+
+
+def bundled_dir():
+    """Where PyInstaller unpacks files built into the .exe (the source folder when run as a script)."""
+    return Path(getattr(sys, "_MEIPASS", app_dir()))
+
+
+def data_dir():
+    """The program's settings folder, made on first use. IMAGESORTER_DATA overrides it (for testing)."""
+    base = os.environ.get("IMAGESORTER_DATA")
+    d = Path(base) if base else Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ImageSorter"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 def _date(text):
@@ -85,20 +102,45 @@ def parse(text):
     return out
 
 
+def csv_link(url):
+    """Turn a sheet's normal address (.../d/<id>/edit#gid=<tab>) into its CSV export link."""
+    if "gviz/tq" in url or "export?format=csv" in url:
+        return url
+    m = re.search(r"/spreadsheets/d/([A-Za-z0-9_-]+)", url)
+    if not m:
+        return url
+    gid = re.search(r"[#&?]gid=(\d+)", url)
+    return (f"https://docs.google.com/spreadsheets/d/{m.group(1)}/gviz/tq?tqx=out:csv"
+            + (f"&gid={gid.group(1)}" if gid else ""))
+
+
 def sheet_url():
-    """The sheet's CSV link from sheet_url.txt beside the program."""
-    f = app_dir() / URL_FILE
-    if not f.is_file():
-        raise RuntimeError(f"no {URL_FILE} beside the program")
-    url = f.read_text(encoding="utf-8-sig").strip()
-    if not url.startswith("https://"):
-        raise RuntimeError(f"{URL_FILE} doesn't hold an https:// link")
-    return url
+    """The sheet's CSV link: from sheet_url.txt beside the program, in the settings folder,
+    or built into the .exe."""
+    for place in (app_dir(), data_dir(), bundled_dir()):
+        f = place / URL_FILE
+        if f.is_file():
+            url = f.read_text(encoding="utf-8-sig").strip()
+            if url.startswith("https://"):
+                return csv_link(url)
+    raise RuntimeError(f"no sheet link ({URL_FILE}) set")
+
+
+def saved_copy():
+    """The saved sheet copy in the settings folder; an older copy beside the program is moved in."""
+    saved = data_dir() / SAVED_NAME
+    old = app_dir() / SAVED_NAME
+    if not saved.is_file() and old.is_file():
+        try:
+            saved.write_bytes(old.read_bytes())
+        except OSError:
+            return old
+    return saved
 
 
 def load(log=print):
     """Rows from the live sheet, else from the saved copy. Returns (rows or None, description)."""
-    saved = app_dir() / SAVED_NAME
+    saved = saved_copy()
     try:
         url = sheet_url()
         with urllib.request.urlopen(url, timeout=TIMEOUT_SECS) as resp:
