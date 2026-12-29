@@ -1,5 +1,6 @@
 # Local only: the sheet link (anyone with it can read the sheet) and the saved sheet copy
 sheet_url.txt
+sharepoint_url.txt
 stores.csv
 # Build output
 .venv/
