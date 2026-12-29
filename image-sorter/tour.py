@@ -204,57 +204,46 @@ class Tour:
             c.tag_bind(it, "<Leave>", lambda e: c.configure(cursor=""))
 
     def draw_mascot(self, walking=False):
-        """Sorty: an original chunky space buddy in bold sticker style - a big round helmet with a
-        smiling face behind a gold visor, an antenna, a short red suit with a gold check badge,
-        mitten hands and boots."""
+        """Sorty: an original little hover buddy in bold sticker style - a round red gumdrop body with
+        no face, a screen visor showing glowing happy eyes, an antenna, two small fins (one waving),
+        a gold check badge and a thruster flame instead of legs."""
         c = self.c
         c.delete("sorty")
-        import math
-        bob = abs(math.sin(self.walk_phase * math.pi)) * 4 if walking else 0
-        swing = math.sin(self.walk_phase * math.pi) * 7 if walking else 0
-        ink, suit, suit_shade, helmet, helmet_shade = "#1d1f24", "#e0382f", "#a8231d", "#f6f6f2", "#c9ccd2"
-        cx, y = 64, 30 - bob
+        ink, red, shade, gold = "#1d1f24", "#e0382f", "#a8231d", "#f7bd2b"
+        cx, y = 64, 8
         o = dict(outline=ink, width=4, tags="sorty")
-        # ground shadow
-        c.create_oval(cx - 40, 186, cx + 40, 196, fill="#000000", stipple="gray25", outline="", tags="sorty")
-        # boots
-        for bx, s in ((cx - 18, swing), (cx + 18, -swing)):
-            c.create_line(bx, y + 136, bx + s * 0.6, y + 150, fill=ink, width=12, capstyle="round", tags="sorty")
-            c.create_oval(bx - 15 + s * 0.6, y + 144, bx + 15 + s * 0.6, y + 162, fill="#3a3d44", **o)
-        # body: a short, wide suit
-        sheet_ui._round_rect(c, cx - 36, y + 74, cx + 36, y + 142, 26, fill=suit, **o)
-        c.create_arc(cx - 26, y + 86, cx + 26, y + 134, start=215, extent=110, style="arc", outline=suit_shade,
-                     width=7, tags="sorty")                                              # belly shading
-        c.create_oval(cx - 12, y + 98, cx + 12, y + 122, fill="#f7bd2b", **o)            # badge
-        c.create_line(cx - 6, y + 110, cx - 1, y + 115, cx + 7, y + 104, fill="white", width=4, capstyle="round",
+        # ground glow and thruster flame
+        c.create_oval(cx - 30, y + 180, cx + 30, y + 190, fill="#000000", stipple="gray25", outline="", tags="sorty")
+        c.create_polygon(cx - 13, y + 150, cx + 13, y + 150, cx + 7, y + 166, cx, y + 178, cx - 7, y + 166,
+                         smooth=True, fill="#ff9b2f", outline="", tags="sorty")
+        c.create_polygon(cx - 6, y + 150, cx + 6, y + 150, cx + 3, y + 160, cx, y + 168, cx - 3, y + 160,
+                         smooth=True, fill="#ffe27a", outline="", tags="sorty")
+        sheet_ui._round_rect(c, cx - 20, y + 136, cx + 20, y + 154, 7, fill="#3a3d44", **o)
+        # antenna (behind the body)
+        c.create_line(cx, y + 30, cx + 8, y + 6, fill=ink, width=4, tags="sorty")
+        c.create_oval(cx + 1, y - 2, cx + 15, y + 12, fill=gold, **o)
+        # left fin, behind the body
+        c.create_oval(cx - 58, y + 92, cx - 34, y + 120, fill=red, **o)
+        # one-piece gumdrop body
+        c.create_polygon(cx, y + 26, cx + 30, y + 30, cx + 46, y + 78, cx + 46, y + 132, cx + 26, y + 146,
+                         cx - 26, y + 146, cx - 46, y + 132, cx - 46, y + 78, cx - 30, y + 30,
+                         smooth=True, fill=red, **o)
+        c.create_arc(cx - 36, y + 70, cx + 36, y + 140, start=215, extent=110, style="arc", outline=shade,
+                     width=7, tags="sorty")
+        # screen visor with glowing happy eyes - no human face
+        c.create_oval(cx - 30, y + 46, cx + 30, y + 98, fill=gold, **o)
+        c.create_oval(cx - 23, y + 53, cx + 23, y + 91, fill="#22262e", outline="", tags="sorty")
+        for ex in (cx - 11, cx + 11):
+            c.create_arc(ex - 7, y + 64, ex + 7, y + 80, start=20, extent=140, style="arc", outline="#ffd25e",
+                         width=4, tags="sorty")
+        c.create_arc(cx - 19, y + 56, cx + 3, y + 76, start=100, extent=60, style="arc", outline="#5a606c",
+                     width=3, tags="sorty")                                              # glass shine
+        # gold check badge
+        c.create_oval(cx - 11, y + 108, cx + 11, y + 130, fill=gold, **o)
+        c.create_line(cx - 5, y + 119, cx - 1, y + 124, cx + 6, y + 114, fill="white", width=4, capstyle="round",
                       joinstyle="round", tags="sorty")
-        # arms: left one swings, right one points at the bubble
-        c.create_line(cx - 34, y + 92, cx - 50, y + 116 + swing * 0.5, fill=ink, width=16, capstyle="round",
-                      tags="sorty")
-        c.create_line(cx - 34, y + 92, cx - 50, y + 116 + swing * 0.5, fill=suit, width=9, capstyle="round",
-                      tags="sorty")
-        c.create_oval(cx - 60, y + 110 + swing * 0.5, cx - 40, y + 130 + swing * 0.5, fill=helmet, **o)
-        c.create_line(cx + 34, y + 90, cx + 56, y + 76 - bob, fill=ink, width=16, capstyle="round", tags="sorty")
-        c.create_line(cx + 34, y + 90, cx + 56, y + 76 - bob, fill=suit, width=9, capstyle="round", tags="sorty")
-        c.create_oval(cx + 47, y + 66 - bob, cx + 67, y + 86 - bob, fill=helmet, **o)
-        # antenna
-        c.create_line(cx + 18, y + 8, cx + 26, y - 12, fill=ink, width=4, tags="sorty")
-        c.create_oval(cx + 19, y - 21, cx + 33, y - 7, fill="#f7bd2b", **o)
-        # big round helmet
-        c.create_oval(cx - 46, y + 2, cx + 46, y + 94, fill=helmet, **o)
-        c.create_arc(cx - 40, y + 8, cx + 40, y + 88, start=210, extent=120, style="arc", outline=helmet_shade,
-                     width=6, tags="sorty")
-        # gold visor with the face behind it
-        c.create_oval(cx - 32, y + 18, cx + 32, y + 76, fill="#ffd25e", **o)
-        c.create_arc(cx - 24, y + 24, cx + 6, y + 50, start=100, extent=75, style="arc", outline="#fff4c8",
-                     width=5, tags="sorty")
-        for ex in (cx - 12, cx + 12):
-            c.create_oval(ex - 6, y + 38, ex + 6, y + 52, fill=ink, outline="", tags="sorty")
-            c.create_oval(ex - 3, y + 40, ex + 1, y + 44, fill="white", outline="", tags="sorty")
-        c.create_arc(cx - 11, y + 46, cx + 11, y + 64, start=200, extent=140, style="arc", outline=ink, width=4,
-                     tags="sorty")
-        c.create_oval(cx - 25, y + 52, cx - 17, y + 58, fill="#f29a7a", outline="", tags="sorty")
-        c.create_oval(cx + 17, y + 52, cx + 25, y + 58, fill="#f29a7a", outline="", tags="sorty")
+        # right fin, waving toward the bubble
+        c.create_oval(cx + 34, y + 70, cx + 60, y + 96, fill=red, **o)
     # ---------- end
     def finish(self):
         if self.closing:
