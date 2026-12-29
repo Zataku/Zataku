@@ -284,27 +284,30 @@ class EmailWindow:
 
 
 class App:
-    def __init__(self, root):
+    def __init__(self, root, parent=None):
+        """parent: build into this frame (a tab of the combined app) instead of the whole window."""
         self.root = root
         self.messages = queue.Queue()
         self.index = None
         self.settings = load_settings()
+        host = parent or root
 
-        root.title("License Checker")
-        icon = sheet_check.bundled_dir() / "license_icon.ico"
-        if icon.is_file():
-            try:
-                root.iconbitmap(default=str(icon))
-            except tk.TclError:
-                pass
-        root.geometry("1440x720")
-        root.minsize(1240, 600)
-        root.configure(bg=BG)
+        if parent is None:
+            root.title("License Checker")
+            icon = sheet_check.bundled_dir() / "license_icon.ico"
+            if icon.is_file():
+                try:
+                    root.iconbitmap(default=str(icon))
+                except tk.TclError:
+                    pass
+            root.geometry("1440x720")
+            root.minsize(1240, 600)
+            root.configure(bg=BG)
 
-        left = tk.Frame(root, bg=BG)
+        left = tk.Frame(host, bg=BG)
         left.pack(side="left", fill="y")
-        tk.Frame(root, bg="#44484f", width=2).pack(side="left", fill="y", pady=16)
-        self.results = ResultsPanel(root, lambda: self.base.get())
+        tk.Frame(host, bg="#44484f", width=2).pack(side="left", fill="y", pady=16)
+        self.results = ResultsPanel(host, lambda: self.base.get())
         self.results.pack(side="left", fill="both", expand=True)
 
         self.panel = UploadPanel(left, target="Checked")
@@ -340,7 +343,10 @@ class App:
         self.email_btn = Button(buttons, "Email request", self.email, colour="#b7791f", text_colour="white")
         self.email_btn.pack(side="right")
 
-        root.bind("<Control-Return>", lambda e: self.check())
+        if parent is None:
+            root.bind("<Control-Return>", lambda e: self.check())
+        else:   # in the combined app, only while typing in the store list
+            self.box.bind("<Control-Return>", lambda e: (self.check(), "break")[1])
         self.root.after(100, self.drain)
         threading.Thread(target=sounds.prepare, daemon=True).start()
 

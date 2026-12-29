@@ -5,6 +5,7 @@ beyond the Python packages in requirements.txt:
     macOS:   Apple Vision      (pyobjc-framework-Vision, pyobjc-framework-Quartz)
     Windows: Windows.Media.Ocr (winrt-* packages)
 
+    store_clues(path)  -> every reading: {"label": ("7958", "DT", sure), "dblc": ..., "cloud": "7958"}
     store_label(path)  -> ("7958", "DT"), or (None, None) if no label could be read.
     store_number(path) -> "7958", or None.
 """
@@ -20,25 +21,53 @@ LOOKALIKES = str.maketrans({"O": "0", "Q": "0", "I": "1", "L": "1", "S": "5", "B
 #   the scale screen's "OuiCheck Cloud (n°29084)", where OCR usually reads "°" as "0"
 SCREEN_PATTERNS = [
     re.compile(r"D\s*B\s*L\s*C\s*([0-9OQISBZ]{3,6}?)\s*(D\s*E\s*L|D\s*T)", re.IGNORECASE),
-    re.compile(r"Cloud\s*\(\s*n\s*[°º0oO]?\s*([0-9]{3,6})\s*\)", re.IGNORECASE),
+    # "n°" is often misread: "(n°11135)" comes out as "('1011135)" or "(11011135)"
+    re.compile(r"Cloud\s*\(\s*(?:n\s*[°º0oO]?\s*|['‘’`]\s*1\s*0\s*|1\s*1\s*0(?=[0-9]{4,5}\s*\))|)([0-9]{3,6})\s*\)",
+               re.IGNORECASE),
 ]
+
+
+def _number(match):
+    """(digits, sure) from a match: sure is False when look-alike letters or split digits had to be fixed."""
+    raw = match.group(1).upper()
+    digits = raw.translate(LOOKALIKES)
+    return digits, raw.strip() == digits
+
+
+def find_clues(lines):
+    """Every store reading in OCR'd lines:
+        {"label": (store, "DT"/"DEL", sure), "dblc": (store, "DT"/"DEL"), "cloud": store}
+    label: the green MCD label; dblc: the ATP screen's device name; cloud: the scale screen's
+    "OuiCheck Cloud (n°…)" store number."""
+    found = {}
+    for name, pattern in (("label", LABEL_PATTERN), ("dblc", SCREEN_PATTERNS[0]), ("cloud", SCREEN_PATTERNS[1])):
+        for text in lines + [" ".join(lines)]:
+            for match in pattern.finditer(text):
+                digits, sure = _number(match)
+                if len(digits) < 3 or not digits.isdigit():
+                    continue
+                kind = re.sub(r"\s", "", match.group(2)).upper() if match.lastindex and match.lastindex >= 2 else None
+                found[name] = (digits, kind, sure) if name == "label" else (digits, kind) if name == "dblc" else digits
+                break
+            if name in found:
+                break
+    return found
+
+
+def label_from(clues):
+    """(store, type) the way the sorter has always read a photo: label, then the screens."""
+    if "label" in clues:
+        return clues["label"][:2]
+    if "dblc" in clues:
+        return clues["dblc"]
+    if "cloud" in clues:
+        return clues["cloud"], None
+    return None, None
 
 
 def find_label(lines):
     """Return (store number, "DT"/"DEL" or None) from OCR'd lines, or (None, None)."""
-    # The label wins, then the screens. Check each line alone, then all text
-    # joined, in case the text was split.
-    for pattern in [LABEL_PATTERN] + SCREEN_PATTERNS:
-        for text in lines + [" ".join(lines)]:
-            for match in pattern.finditer(text):
-                digits = match.group(1).upper().translate(LOOKALIKES)
-                if len(digits) >= 3 and digits.isdigit():
-                    kind = None
-                    if match.lastindex and match.lastindex >= 2:
-                        kind = re.sub(r"\s", "", match.group(2)).upper()
-                    return digits, kind
-    return None, None
-
+    return label_from(find_clues(lines))
 
 def find_store(lines):
     """Return the store number from OCR'd lines, or None."""
@@ -68,22 +97,22 @@ if sys.platform == "darwin":
                 lines.append(str(candidates[0].string()))
         return lines
 
-    def store_label(path):
+    def store_clues(path):
         source = Quartz.CGImageSourceCreateWithURL(NSURL.fileURLWithPath_(str(path)), None)
         if source is None:
-            return None, None
+            return {}
         image = Quartz.CGImageSourceCreateImageAtIndex(source, 0, None)
         if image is None:
-            return None, None
+            return {}
         props = Quartz.CGImageSourceCopyPropertiesAtIndex(source, 0, None) or {}
         exif = int(props.get(Quartz.kCGImagePropertyOrientation, 1))
 
         # Labels can be photographed sideways or upside down, so try every rotation.
         for orientation in dict.fromkeys([exif] + ROTATIONS):
-            found = find_label(_recognize_lines(image, orientation))
-            if found[0]:
+            found = find_clues(_recognize_lines(image, orientation))
+            if found:
                 return found
-        return None, None
+        return {}
 
 elif sys.platform == "win32":
     import asyncio
@@ -138,22 +167,27 @@ elif sys.platform == "win32":
                 imaging.ExifOrientationMode.IGNORE_EXIF_ORIENTATION,
                 imaging.ColorManagementMode.DO_NOT_COLOR_MANAGE)
             result = await engine.recognize_async(bitmap)
-            found = find_label([line.text for line in result.lines])
-            if found[0]:
+            found = find_clues([line.text for line in result.lines])
+            if found:
                 return found
-        return None, None
+        return {}
 
-    def store_label(path):
+    def store_clues(path):
         try:
             return asyncio.run(_store_number(path))
         except ImportError as e:
             raise RuntimeError(f"Windows OCR packages are missing ({e}). Run: pip install -r requirements.txt")
         except OSError:
-            return None, None  # a format Windows can't decode, e.g. HEIC without the HEIF extension
+            return {}  # a format Windows can't decode, e.g. HEIC without the HEIF extension
 
 else:
-    def store_label(path):
+    def store_clues(path):
         raise RuntimeError("Reading store labels needs macOS or Windows.")
+
+
+def store_label(path):
+    """(store, "DT"/"DEL" or None) from a photo, or (None, None)."""
+    return label_from(store_clues(path))
 
 
 def store_number(path):

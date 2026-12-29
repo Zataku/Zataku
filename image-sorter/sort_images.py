@@ -34,12 +34,12 @@ import re
 import shutil
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
 import sheet_check
-from store_ocr import store_label
+from store_ocr import label_from, store_clues, store_label
 
 DEFAULT_FOLDER = Path.home() / "Image Inbox"
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".tif", ".tiff",
@@ -94,14 +94,67 @@ def file_number(stem):
     return int(m.group()) if m else -1
 
 
-def read_label(files):
-    """(store, type) from the first of these files (one photo, several formats) that has a label."""
+def read_clues(files):
+    """Every store reading from the first of these files (one photo, several formats) that has one."""
     rank = lambda f: OCR_ORDER.index(f.suffix.lower()) if f.suffix.lower() in OCR_ORDER else len(OCR_ORDER)
     for f in sorted(files, key=rank):
-        store, kind = store_label(f)
-        if store:
-            return store, kind
-    return None, None
+        clues = store_clues(f)
+        if clues:
+            return clues
+    return {}
+
+
+def read_label(files):
+    """(store, type) from the first of these files (one photo, several formats) that has a label."""
+    return label_from(read_clues(files))
+
+
+def verify_with_cloud(photos, known, log):
+    """The green label decides the store. When its reading isn't certain (look-alike letters had
+    to be fixed, or the number isn't on the sheet), check it against the store number on that QA's
+    screen photos - the scale's "OuiCheck Cloud (n°…)" first, then the ATP's DBLC name - and use
+    the screen's number if they differ. Returns (confirmed, corrected, unverified) counts."""
+    labels = [i for i, p in enumerate(photos) if "label" in p["clues"]]
+    confirmed = corrected = unverified = 0
+    for n, i in enumerate(labels):
+        p = photos[i]
+        store, kind, sure = p["clues"]["label"]
+        on_sheet = known is None or store in known
+        end = labels[n + 1] if n + 1 < len(labels) else len(photos)
+        qa = [p] + [q for q in photos[i + 1:end] if q["time"] - p["time"] <= NEIGHBOUR_SECS]
+        screens = [q["clues"]["cloud"] for q in qa if "cloud" in q["clues"]] or \
+                  [q["clues"]["dblc"][0] for q in qa if "dblc" in q["clues"]]
+        screen = Counter(screens).most_common(1)[0][0] if screens else None
+        source = "OuiCheck Cloud" if any("cloud" in q["clues"] for q in qa) else "ATP screen"
+        if screen and screen != store:
+            # the screen photos belong to this label's QA either way
+            for q in qa[1:]:
+                if q["store"] in (screen, None):
+                    q["store"] = store
+        if sure and on_sheet:
+            if screen and screen != store:
+                log(f"NOTE {p['stem']}: label clearly reads {store}, but the {source} screen shows {screen}; "
+                    f"kept the label.")
+            continue
+        why = "look-alike characters in the label" if not sure else f"{store} isn't on the sheet"
+        if screen is None:
+            unverified += 1
+            log(f"UNSURE {p['stem']}: label read as {store} ({why}) and that QA has no OuiCheck Cloud "
+                f"screen to check against.")
+        elif screen == store:
+            confirmed += 1
+        elif known is not None and screen not in known and on_sheet:
+            unverified += 1
+            log(f"UNSURE {p['stem']}: label {store}, {source} screen {screen} (not on the sheet); kept the label.")
+        else:
+            corrected += 1
+            log(f"FIXED {p['stem']}: label read as {store} ({why}); the {source} screen shows {screen}, "
+                f"so using {screen}{' ' + kind if kind else ''}.")
+            p["store"] = screen
+            for q in qa[1:]:
+                if q["store"] == store:
+                    q["store"] = screen
+    return confirmed, corrected, unverified
 
 
 def similar_stores(store, known):
@@ -221,7 +274,8 @@ def sort_folder(folder, dry_run=False, move_odd=False, settle=0, quiet=False, lo
         progress(0, total)
     for n, p in enumerate(photos, 1):
         try:
-            p["store"], p["kind"] = read_label(by_stem[p["stem"]])
+            p["clues"] = read_clues(by_stem[p["stem"]])
+            p["store"], p["kind"] = label_from(p["clues"])
         except RuntimeError as e:  # no OCR on this computer
             log(f"Can't read store labels: {e}")
             return result()
@@ -229,6 +283,10 @@ def sort_folder(folder, dry_run=False, move_odd=False, settle=0, quiet=False, lo
             progress(n, total)
 
     photos.sort(key=lambda p: (p["time"], file_number(p["stem"]), p["stem"]))
+    confirmed, corrected, unverified = verify_with_cloud(photos, known, log)
+    if confirmed or corrected or unverified:
+        log(f"Unsure labels checked against OuiCheck Cloud: {confirmed} confirmed, {corrected} corrected, "
+            f"{unverified} couldn't be checked.")
     plan(photos)
     if photos and not any(p["own"] for p in photos):
         log("No store labels could be read in any photo.")

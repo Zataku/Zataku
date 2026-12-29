@@ -446,20 +446,23 @@ class SheetPanel(tk.Frame):
 
 
 class App:
-    def __init__(self, root):
+    def __init__(self, root, parent=None):
+        """parent: build into this frame (a tab of the combined app) instead of the whole window."""
         self.root = root
         self.messages = queue.Queue()
+        host = parent or root
 
-        root.title("Image Sorter")
-        root.geometry("1440x700")
-        root.minsize(1240, 560)
-        root.configure(bg=BG)
+        if parent is None:
+            root.title("Image Sorter")
+            root.geometry("1440x700")
+            root.minsize(1240, 560)
+            root.configure(bg=BG)
 
         # One page: the sorter on the left, the live sheet check on the right
-        left = tk.Frame(root, bg=BG)
+        left = tk.Frame(host, bg=BG)
         left.pack(side="left", fill="y")
-        tk.Frame(root, bg="#44484f", width=2).pack(side="left", fill="y", pady=16)
-        self.sheet = SheetPanel(root)
+        tk.Frame(host, bg="#44484f", width=2).pack(side="left", fill="y", pady=16)
+        self.sheet = SheetPanel(host)
         self.sheet.pack(side="left", fill="both", expand=True)
 
         self.panel = UploadPanel(left)

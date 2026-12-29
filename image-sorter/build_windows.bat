@@ -11,8 +11,9 @@ python -m PyInstaller --noconfirm --onefile --windowed --collect-submodules winr
 set LCEXTRA=%EXTRA%
 if exist sharepoint_url.txt set LCEXTRA=%LCEXTRA% --add-data "sharepoint_url.txt;."
 python -m PyInstaller --noconfirm --onefile --windowed %LCEXTRA% --add-data "license_icon.ico;." --icon license_icon.ico --name "License Checker" license_checker_app.py || goto :error
+python -m PyInstaller --noconfirm --onefile --windowed --collect-submodules winrt %LCEXTRA% --add-data "mcd_project.ico;." --add-data "license_icon.ico;." --icon mcd_project.ico --name "MCD Project" mcd_project_app.py || goto :error
 echo.
-echo Done! Your programs are at: %~dp0dist\ImageSorter.exe and %~dp0dist\License Checker.exe
+echo Done! Your programs are in %~dp0dist  (MCD Project.exe has all three tabs)
 pause
 exit /b 0
 
