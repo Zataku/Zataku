@@ -21,6 +21,7 @@ class Tour:
         self.i, self.closing, self.walk_phase = -1, False, 0.0
         self.hole = None                   # (x1, y1, x2, y2) relative to the window
         self.pos = None                    # guide window position relative to the window
+        self.idle_t, self.idle_dy = 0, 0
 
         self.dim = tk.Toplevel(root, bg="black")
         self.dim.overrideredirect(True)
@@ -41,10 +42,10 @@ class Tour:
         self._activate = root.bind("<Activate>", lambda e: self._raise(), add="+")
         self._layout_dim()
         self._raise()
-        sheet_ui.animate(root, 0.3, lambda p: (self.dim.attributes("-alpha", DIM * p),
-                                              self.guide.attributes("-alpha", p)))
+        sheet_ui.animate(root, 0.3, lambda p: self.dim.attributes("-alpha", DIM * p))
         self.next()
         self._follow()
+        self._idle()
 
     # ---------- windows
     def _raise(self):
@@ -106,19 +107,41 @@ class Tour:
         dest = self._guide_spot(hole, rw, rh)
 
         start_hole = self.hole or hole
-        start_pos = self.pos or (dest[0], rh)          # first time: walk up from the bottom
-        self.draw(title, text, walking=True)
+        first = self.pos is None
+        smooth = lambda t: t * t * (3 - 2 * t)
 
-        def step(p):
+        def glide(p):                                   # spotlight glides to the new target
             self.hole = tuple(a + (b - a) * p for a, b in zip(start_hole, hole))
-            self.pos = (start_pos[0] + (dest[0] - start_pos[0]) * p, start_pos[1] + (dest[1] - start_pos[1]) * p)
-            self.walk_phase = p * 6
-            self.draw_mascot(walking=p < 1)
             self._layout_dim()
 
-        sheet_ui.animate(r, 0.55, step, done=lambda: (self.draw_mascot(walking=False), self.guide.focus_force()),
-                         ease=lambda t: t * t * (3 - 2 * t))
+        def fade_in():                                  # appear at the new spot, settling up into place
+            self.draw(title, text)
+            def step(p):
+                self.pos = (dest[0], dest[1] + 14 * (1 - p))
+                self.guide.attributes("-alpha", p)
+                self._layout_dim()
+            sheet_ui.animate(r, 0.32, step, done=lambda: self.guide.focus_force(), ease=sheet_ui.ease_out)
 
+        sheet_ui.animate(r, 0.5, glide, ease=smooth)
+        if first:
+            fade_in()
+        else:                                           # fade out where it is, then fade in at the new spot
+            sheet_ui.animate(r, 0.18, lambda p: self.guide.attributes("-alpha", 1 - p), done=fade_in,
+                             ease=sheet_ui.ease_in)
+
+    def _idle(self):
+        """A soft bob so Sorty feels alive while waiting."""
+        if self.closing:
+            return
+        try:
+            import math
+            self.idle_t += 1
+            dy = round(math.sin(self.idle_t / 9) * 2.5)
+            self.c.move("sorty", 0, dy - self.idle_dy)
+            self.idle_dy = dy
+        except tk.TclError:
+            return
+        self.root.after(45, self._idle)
     def _guide_spot(self, hole, rw, rh):
         """Below the spotlight if it fits, else above, else beside it; always inside the window."""
         x1, y1, x2, y2 = hole
@@ -158,6 +181,7 @@ class Tour:
         if not last:
             self._button(bx + 18, bottom - 12, "Skip tour", None, self.finish, anchor="sw")
         self.draw_mascot(walking)
+        self.idle_dy = 0
 
     def _button(self, x, y, text, colour, command, anchor="se"):
         c = self.c

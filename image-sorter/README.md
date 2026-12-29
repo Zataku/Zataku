@@ -1,5 +1,7 @@
 # MCD staging tools
 
+*Built by Zab.*
+
 Desktop tools for the MCD staging team: sort QA photos into store folders, check licenses, and see
 what every store on the live Acrelec sheet still needs.
 
@@ -12,6 +14,9 @@ what every store on the live Acrelec sheet still needs.
 | License Checker | `license_checker_app.py` | The Licenses tab on its own. |
 
 The standalone programs still build and run, but MCD Project replaces both for day-to-day use.
+
+### First launch - setup
+The first time MCD Project opens on a PC, a setup sheet finds this PC's licenses and QA photos folders (searching the Desktop, Documents, Downloads and OneDrive / SharePoint-synced folders), checks each one, and saves them for that PC (`setup_sheet.py`). Sorty's tour follows. The ⚙ button reopens setup any time; ? or F1 replays the tour.
 
 ### Photos tab - sort QA photos
 - Reads each photo's store label with the OCR built into Windows (`store_ocr.py`): the green
@@ -60,6 +65,7 @@ offline copy of the sheet live in `%LOCALAPPDATA%\ImageSorter`.
 | `stores_panel.py` | Stores tab |
 | `sheet_check.py` | Reads the live Acrelec sheet; photo counts per unit |
 | `sheet_ui.py` | Mac-style sliding sheets and animations |
+| `setup_sheet.py` | First-launch setup: find and check the folders |
 | `tour.py` | First-launch tour with Sorty |
 | `sounds.py` | Sound effects |
 | `*.ico`, `make_*_icon.ps1` | Icons and the scripts that draw them |

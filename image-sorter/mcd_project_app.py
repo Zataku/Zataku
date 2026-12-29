@@ -1,4 +1,4 @@
-"""MCD Project: the Image Sorter, the License Checker and a Stores overview in one window.
+"""MCD Project (built by Zab): the Image Sorter, the License Checker and a Stores overview in one window.
 
 Portable: one .exe that reads the Acrelec sheet online (link built in), keeps its settings in
 %LOCALAPPDATA%\\ImageSorter, and works on whichever PC's photo / license folders you point it at.
@@ -9,6 +9,7 @@ import tkinter as tk
 import image_sorter_app
 import license_checker_app
 import sheet_check
+import setup_sheet
 import sheet_ui
 import tour
 from image_sorter_app import BG, MUTED, UI
@@ -86,13 +87,20 @@ class App:
 
         bar = tk.Frame(root, bg=BAR_BG)
         bar.pack(fill="x")
-        tk.Label(bar, text="MCD Project", bg=BAR_BG, fg="white", font=(UI, 15, "bold")).pack(side="left", padx=20)
+        brand = tk.Frame(bar, bg=BAR_BG)
+        brand.pack(side="left", padx=20)
+        tk.Label(brand, text="MCD Project", bg=BAR_BG, fg="white", font=(UI, 15, "bold")).pack(anchor="w")
+        tk.Label(brand, text="Built by Zab", bg=BAR_BG, fg="#f7bd2b", font=(UI, 8, "bold")).pack(anchor="w")
         self.switch = Switch(bar, TABS, self.show)
-        self.switch.pack(side="left", padx=(150, 0), pady=8)
+        self.switch.pack(side="left", padx=(130, 0), pady=8)
         self.help_btn = tk.Label(bar, text=" ? ", bg=PILL_BG, fg="white", font=(UI, 12, "bold"), cursor="hand2",
                                  padx=6, pady=2)
         self.help_btn.pack(side="right", padx=(0, 20))
         self.help_btn.bind("<Button-1>", lambda e: self.start_tour())
+        self.gear_btn = tk.Label(bar, text=" ⚙ ", bg=PILL_BG, fg="white", font=(UI, 12, "bold"), cursor="hand2",
+                                 padx=6, pady=2)
+        self.gear_btn.pack(side="right", padx=(0, 8))
+        self.gear_btn.bind("<Button-1>", lambda e: self.start_setup())
         tk.Label(bar, text="Live Acrelec sheet  ·  QA photos  ·  licenses", bg=BAR_BG, fg=MUTED,
                  font=(UI, 9)).pack(side="right", padx=14)
 
@@ -112,8 +120,32 @@ class App:
         root.bind("<Control-Key-3>", lambda e: self.switch.pick(2))
         root.bind("<F1>", lambda e: self.start_tour())
         self.tour = None
-        if not self.settings.get("tour_done"):
+        if not self.settings.get("setup_done"):
+            root.after(700, lambda: self.start_setup(then_tour=not self.settings.get("tour_done")))
+        elif not self.settings.get("tour_done"):
             root.after(900, self.start_tour)
+
+    def start_setup(self, then_tour=False):
+        """Pick this PC's licenses and QA photos folders (first launch, or the gear button)."""
+        if self.tour is not None or sheet_ui.Sheet.open_sheet is not None:
+            return
+
+        def done(saved):
+            if saved:
+                lic, photos = self.licenses.base.get().strip(), self.stores.photos.get().strip()
+                self.licenses.settings["base"] = lic
+                license_checker_app.save_settings(self.licenses.settings)
+                self.licenses.index = None                    # re-read licenses from the new folder
+                self.settings["photos"] = photos
+                self.stores.loaded = False
+                if self.switch.index == 2:
+                    self.root.after(300, self.stores.refresh)
+            self.settings["setup_done"] = True
+            save_settings(self.settings)
+            if then_tour:
+                self.root.after(400, self.start_tour)
+
+        setup_sheet.SetupSheet(self.root, self.licenses.base, self.stores.photos, done)
 
     def start_tour(self):
         if self.tour is not None or sheet_ui.Sheet.open_sheet is not None:
@@ -145,7 +177,7 @@ class App:
              "Click a row to see its address, product, photos and license here, with buttons to open them. "
              "Refresh after you sort photos or download licenses."),
             (None, lambda: self.help_btn, "That's it!",
-             "Click this ? (or press F1) any time to see me again. Happy staging!"),
+             "Click this ? (or press F1) any time to see me again, and the gear to change your folders. MCD Project was built by Zab for the staging team. Happy staging!"),
         ]
         start_tab = self.switch.index
 
