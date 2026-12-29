@@ -152,8 +152,20 @@ def sharepoint_search(folder_link, store):
     from urllib.parse import parse_qs, quote, urlsplit
     parts = urlsplit(folder_link)
     folder = parse_qs(parts.query).get("id", [""])[0]
-    query = (f"id={quote(folder, safe='')}&" if folder else "") + f"q={store}&searchScope=folder&view=7"
+    query = (f"id={quote(folder, safe='')}&" if folder else "") + f"q={quote(str(store))}&searchScope=folder&view=7"
     return f"{parts.scheme}://{parts.netloc}{parts.path}?{query}"
+
+
+SEARCH_CHUNK = 20      # stores per SharePoint search, to keep the browser address short
+
+
+def sharepoint_searches(folder_link, stores):
+    """Browser links that search for several stores at once: SharePoint finds any of them when the
+    numbers are joined with OR ("29726 OR 41365"); a plain space would need both in one file name.
+    Long lists are split into a few searches."""
+    stores = list(dict.fromkeys(str(s) for s in stores))
+    return [sharepoint_search(folder_link, " OR ".join(stores[i:i + SEARCH_CHUNK]))
+            for i in range(0, len(stores), SEARCH_CHUNK)]
 
 
 def check_lines(index, lines):

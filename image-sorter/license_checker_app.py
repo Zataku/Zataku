@@ -166,42 +166,67 @@ class ResultsPanel(tk.Frame):
         else:
             subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", str(first.parent)])
 
+    def missing_stores(self):
+        return list(dict.fromkeys(r["store"] for r in self.results if r["status"] in ("NOT FOUND", "WRONG FILE")))
+
     def search_sharepoint(self, stores=None):
-        """Open the browser on SharePoint, searched for each selected store's licenses."""
-        stores = stores or self.selected_stores()
+        """Open SharePoint in the browser, searched for the selected stores - or, with nothing selected,
+        every store that's missing its license - in one search."""
+        stores = stores or self.selected_stores() or self.missing_stores()
         top = self.winfo_toplevel()
         if not stores:
-            messagebox.showinfo("License Checker", "Select a store in the results first.", parent=top)
+            messagebox.showinfo("License Checker", "Nothing is missing. Select stores in the results to search "
+                                "for them anyway.", parent=top)
             return
-        link = sheet_check.read_link(license_check.SHAREPOINT_FILE)
-        if not link:
-            messagebox.showwarning("License Checker", f"No SharePoint link is set.\n\nPut the licenses folder's "
-                                   f"SharePoint address in {license_check.SHAREPOINT_FILE} beside the program.",
-                                   parent=top)
-            return
-        if len(stores) > 5 and not messagebox.askyesno(
-                "License Checker", f"Open {len(stores)} SharePoint searches in your browser?", parent=top):
-            return
-        for store in stores:
-            webbrowser.open_new_tab(license_check.sharepoint_search(link, store))
+        open_sharepoint(stores, top)
+
+
+def open_sharepoint(stores, parent=None):
+    """One browser search for all the stores (a tab per 20 stores). False if no link is set."""
+    link = sheet_check.read_link(license_check.SHAREPOINT_FILE)
+    if not link:
+        messagebox.showwarning("License Checker", f"No SharePoint link is set.\n\nPut the licenses folder's "
+                               f"SharePoint address in {license_check.SHAREPOINT_FILE} beside the program.",
+                               parent=parent)
+        return False
+    for url in license_check.sharepoint_searches(link, stores):
+        webbrowser.open_new_tab(url)
+    return True
 
 
 class EmailWindow:
     """Preview of the license request email in a Mac-style sheet, with To/Cc/name remembered."""
 
     def __init__(self, master, rows, settings):
-        self.sheet = sheet_ui.Sheet(master, 1040, 620, bg=BG)
+        self.sheet = sheet_ui.Sheet(master, 1040, 680, bg=BG)
         self.root, body = master, self.sheet.body
-        self.rows, self.settings = rows, settings
+        self.all_rows, self.settings = rows, settings
+        self.include = {r["store"]: tk.BooleanVar(value=True) for r in rows}
         label = dict(bg=BG, fg="#c9cdd2", font=(UI, 10))
         entry = dict(bg=FIELD, fg=FG, insertbackground=FG, relief="flat", font=(UI, 10), highlightthickness=1,
                      highlightbackground="#44484f", highlightcolor="#8fb3d9")
 
         tk.Label(body, text="License request email", bg=BG, fg="white", font=(UI, 16, "bold"),
                  anchor="w").pack(fill="x", padx=18, pady=(6, 0))
-        tk.Label(body, text="Nothing is sent from here. Check the stores on SharePoint first (Search SharePoint), "
-                            "then copy the email into Outlook or open it as a draft and send it yourself.",
+        tk.Label(body, text="Nothing is sent from here. Search SharePoint for these stores, untick any you find "
+                            "there, then copy the email into Outlook or open it as a draft and send it yourself.",
                  bg=BG, fg=MUTED, font=(UI, 9), anchor="w", justify="left", wraplength=980).pack(fill="x", padx=18)
+
+        picks = tk.Frame(body, bg=BG)
+        picks.pack(fill="x", padx=18, pady=(10, 0))
+        top_line = tk.Frame(picks, bg=BG)
+        top_line.pack(fill="x")
+        Button(top_line, "Search these on SharePoint", self.search, colour="#2b6cb0",
+               text_colour="white").pack(side="left")
+        self.count = tk.Label(top_line, text="", bg=BG, fg="#c9cdd2", font=(UI, 10))
+        self.count.pack(side="left", padx=12)
+        grid = tk.Frame(picks, bg=BG)
+        grid.pack(fill="x", pady=(6, 0))
+        for i, r in enumerate(rows):
+            tk.Checkbutton(grid, text=f"{r['store']} {r['types']}", variable=self.include[r["store"]],
+                           command=self.ticked, bg=BG, fg=FG, selectcolor=FIELD, activebackground=BG,
+                           activeforeground="white", font=(UI, 10), anchor="w").grid(
+                row=i // 8, column=i % 8, sticky="w", padx=(0, 14))
 
         form = tk.Frame(body, bg=BG)
         form.pack(fill="x", padx=18, pady=(12, 6))
@@ -210,6 +235,7 @@ class EmailWindow:
         self.cc = tk.StringVar(value=settings.get("email_cc", ""))
         self.name = tk.StringVar(value=settings.get("email_name", ""))
         self.subject = tk.StringVar(value=email_request.subject(rows))
+        self.auto_subject = self.subject.get()
         for i, (text, var) in enumerate([("To", self.to), ("Cc", self.cc), ("Subject", self.subject),
                                           ("Sign as", self.name)]):
             tk.Label(form, text=text, **label).grid(row=i, column=0, sticky="w", padx=(0, 10), pady=3)
@@ -223,7 +249,7 @@ class EmailWindow:
         self.preview.tag_configure("row", background="#c9d7f2", font=("Consolas", 10))
         self.preview.tag_configure("warn", foreground="#b3403a")
         self.name.trace_add("write", lambda *_: self.render())
-        self.render()
+        self.ticked()
 
         missing = [r["store"] for r in rows if not r["on_sheet"]]
         if missing:
@@ -239,12 +265,30 @@ class EmailWindow:
         self.status = tk.Label(buttons, text="", bg=BG, fg="#6fcf97", font=(UI, 10))
         self.status.pack(side="left", padx=12)
 
+    @property
+    def rows(self):
+        return [r for r in self.all_rows if self.include[r["store"]].get()]
+
+    def ticked(self):
+        n, total = len(self.rows), len(self.all_rows)
+        self.count.configure(text=f"{n} of {total} store{'s' if total != 1 else ''} in the email"
+                                  + ("" if n == total else f"  ·  {total - n} found on SharePoint"))
+        if self.rows and self.subject.get() == self.auto_subject:      # keep a subject the user typed
+            self.auto_subject = email_request.subject(self.rows)
+            self.subject.set(self.auto_subject)
+        self.render()
+
+    def search(self):
+        open_sharepoint([r["store"] for r in self.rows] or [r["store"] for r in self.all_rows], self.root)
+
     def render(self):
         t = self.preview
         t.configure(state="normal")
         t.delete("1.0", "end")
         t.insert("end", f"{email_request.GREETING}\n\n{email_request.ASK}\n\n")
-        widths = {c: max(len(r[c]) for r in self.rows) for c in email_request.COLS}
+        if not self.rows:
+            t.insert("end", "  (every store is unticked - nothing to ask for)  \n", "warn")
+        widths = {c: max([len(r[c]) for r in self.rows] or [0]) for c in email_request.COLS}
         for r in self.rows:
             line = "   ".join(r[c].ljust(widths[c]) for c in email_request.COLS)
             t.insert("end", f"  {line}  \n", "row")
@@ -258,6 +302,10 @@ class EmailWindow:
         save_settings(self.settings)
 
     def copy(self):
+        if not self.rows:
+            self.status.configure(text="Every store is unticked - nothing to send.", fg="#f2c94c")
+            return
+        self.status.configure(fg="#6fcf97")
         self.remember()
         name = self.name.get().strip()
         try:
@@ -270,6 +318,10 @@ class EmailWindow:
         self.status.configure(text="Copied - paste into a new email in Outlook (the table keeps its format).")
 
     def draft(self):
+        if not self.rows:
+            self.status.configure(text="Every store is unticked - nothing to send.", fg="#f2c94c")
+            return
+        self.status.configure(fg="#6fcf97")
         self.remember()
         path = sheet_check.data_dir() / "License request.eml"
         try:

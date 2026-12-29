@@ -375,26 +375,23 @@ class StoresPanel(tk.Frame):
             open_path(first.parent)
 
     def search_sharepoint(self):
+        """Selected stores, or with nothing selected every store in view that's missing its license,
+        in one SharePoint search."""
         stores = list(dict.fromkeys(u["store"] for u in self.selected_units()))
         if not stores:
-            sheet_ui.info(self.root, "Select a store first", "Pick one or more rows, then Search SharePoint.")
+            stores = list(dict.fromkeys(u["store"] for u in self.in_month()
+                                        if u["license"] in ("NOT FOUND", "WRONG FILE")))
+        if not stores:
+            sheet_ui.info(self.root, "Nothing missing", "No store in view is missing its license. Select rows to "
+                                                        "search for them anyway.")
             return
         link = sheet_check.read_link(license_check.SHAREPOINT_FILE)
         if not link:
             sheet_ui.warn(self.root, "No SharePoint link",
                           f"Put the licenses folder's SharePoint address in {license_check.SHAREPOINT_FILE}.")
             return
-
-        def go(yes=True):
-            if yes:
-                for s in stores:
-                    webbrowser.open_new_tab(license_check.sharepoint_search(link, s))
-
-        if len(stores) > 5:
-            sheet_ui.ask(self.root, f"Open {len(stores)} searches?", "Each store opens in its own browser tab.",
-                         go, yes="Open")
-        else:
-            go()
+        for url in license_check.sharepoint_searches(link, stores):
+            webbrowser.open_new_tab(url)
 
     def email(self):
         chosen = self.selected_units() or self.in_month()
