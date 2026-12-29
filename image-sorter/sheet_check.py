@@ -114,16 +114,24 @@ def csv_link(url):
             + (f"&gid={gid.group(1)}" if gid else ""))
 
 
-def sheet_url():
-    """The sheet's CSV link: from sheet_url.txt beside the program, in the settings folder,
-    or built into the .exe."""
+def read_link(name):
+    """An https link kept out of the code, from a text file beside the program, in the settings
+    folder, or built into the .exe; None if there isn't one."""
     for place in (app_dir(), data_dir(), bundled_dir()):
-        f = place / URL_FILE
+        f = place / name
         if f.is_file():
             url = f.read_text(encoding="utf-8-sig").strip()
             if url.startswith("https://"):
-                return csv_link(url)
-    raise RuntimeError(f"no sheet link ({URL_FILE}) set")
+                return url
+    return None
+
+
+def sheet_url():
+    """The sheet's CSV link (sheet_url.txt)."""
+    url = read_link(URL_FILE)
+    if not url:
+        raise RuntimeError(f"no sheet link ({URL_FILE}) set")
+    return csv_link(url)
 
 
 def saved_copy():
@@ -138,14 +146,51 @@ def saved_copy():
     return saved
 
 
+_last_text = None   # the sheet CSV from the last load(), for store_details()
+
+
+def details(text):
+    """{store: {address, city, province, postal, product, staged}} from the sheet CSV, taking each
+    store's most recently staged row that isn't cancelled."""
+    rows = list(csv.reader(io.StringIO(text)))
+    if not rows:
+        return {}
+    head = [h.strip().lower() for h in rows[0]]
+    col = lambda *names: next((head.index(n) for n in names if n in head), None)
+    c = {"store": col("store"), "address": col("address"), "city": col("city"), "province": col("province"),
+         "postal": col("postal code", "postal"), "product": col("product"), "status": col("status"),
+         "staged": col("hardware returned date", "staged")}
+    get = lambda r, k: r[c[k]].strip() if c[k] is not None and c[k] < len(r) else ""
+    out = {}
+    for r in rows[1:]:
+        store = get(r, "store")
+        if not store.isdigit() or get(r, "status").lower() in SKIP_STATUS:
+            continue
+        d = {k: get(r, k) for k in ("address", "city", "province", "postal", "product")}
+        d["staged"] = _date(get(r, "staged"))
+        old = out.get(store)
+        if old is None or (d["staged"] or date.min) >= (old["staged"] or date.min):
+            out[store] = d
+    return out
+
+
+def store_details(log=print):
+    """Address details per store, from the live sheet (or its saved copy)."""
+    if _last_text is None:
+        load(log)
+    return details(_last_text) if _last_text else {}
+
+
 def load(log=print):
     """Rows from the live sheet, else from the saved copy. Returns (rows or None, description)."""
+    global _last_text
     saved = saved_copy()
     try:
         url = sheet_url()
         with urllib.request.urlopen(url, timeout=TIMEOUT_SECS) as resp:
             text = resp.read().decode("utf-8-sig", errors="replace")
         rows = parse(text)
+        _last_text = text
         if not rows:
             raise ValueError("the sheet came back empty")
         try:
@@ -158,7 +203,8 @@ def load(log=print):
     except Exception as e:  # no internet, sheet unshared, Google down...
         if saved.is_file():
             when = datetime.fromtimestamp(saved.stat().st_mtime)
-            rows = parse(saved.read_text(encoding="utf-8-sig", errors="replace"))
+            _last_text = saved.read_text(encoding="utf-8-sig", errors="replace")
+            rows = parse(_last_text)
             log(f"Sheet unreachable ({e}) - using store list from {when:%b %d, %Y %I:%M %p}.")
             return rows, f"saved store list from {when:%b %d, %Y} (sheet unreachable)"
         log(f"Sheet unreachable ({e}) and no saved store list - stores not checked.")

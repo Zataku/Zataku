@@ -18,6 +18,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import sheet_check
+import sheet_ui
 import sounds
 from sort_images import sort_folder
 
@@ -90,7 +91,7 @@ def round_rect(x0, y0, x1, y1, r):
 class UploadPanel(tk.Canvas):
     """Two folders, a crewmate running between them, a progress bar and a status line."""
 
-    def __init__(self, master):
+    def __init__(self, master, target="Store Folders"):
         super().__init__(master, width=W, height=H, bg=BEZEL, highlightthickness=0)
         self.busy = False
         self.crew_t = 0.0
@@ -125,7 +126,7 @@ class UploadPanel(tk.Canvas):
                             outline=FOLDER_EDGE, width=3)
 
         self.from_label = self.text(152, 215, "Photos")
-        self.text(545, 215, "Store Folders")
+        self.text(545, 215, target)
 
         # Progress bar, percentage and status line
         self.create_polygon(round_rect(*BAR, 10), smooth=True, fill="white", outline=OUTLINE, width=3)
@@ -178,7 +179,30 @@ class UploadPanel(tk.Canvas):
         self.set_text(self.status, value)
 
     def set_progress(self, fraction):
-        fraction = max(0.0, min(1.0, fraction))
+        """Glide the bar to the new value instead of jumping (a reset to 0 is immediate)."""
+        target = max(0.0, min(1.0, fraction))
+        shown = getattr(self, "_bar_shown", 0.0)
+        self._bar_target = target
+        if target < shown:
+            self._bar_shown = target
+            self._draw_bar(target)
+        elif not getattr(self, "_bar_gliding", False):
+            self._bar_gliding = True
+            self._glide_bar()
+
+    def _glide_bar(self):
+        shown, target = getattr(self, "_bar_shown", 0.0), self._bar_target
+        shown += max((target - shown) * 0.18, 0.002)
+        if shown >= target - 0.001:
+            shown = target
+        self._bar_shown = shown
+        self._draw_bar(shown)
+        if shown < target:
+            self.after(16, self._glide_bar)
+        else:
+            self._bar_gliding = False
+
+    def _draw_bar(self, fraction):
         x0, y0, x1, y1 = BAR
         right = x0 + (x1 - x0) * fraction
         if right - x0 < 6:
@@ -398,6 +422,7 @@ class SheetPanel(tk.Frame):
             row += 1
         if self.data:
             self.draw_badges({s: sum(1 for u in in_month if u["state"] == s) for s in STATE_STYLE}, len(in_month))
+            sheet_ui.count_up(self.badges)
 
     def open_unit(self, _event):
         item = self.tree.focus()
@@ -410,9 +435,8 @@ class SheetPanel(tk.Frame):
                 if (d.name in names if names else d.name.split(" ")[0] == store
                     and sheet_check.UNIT_FOLDER.match(d.name))]
         if not dirs:
-            messagebox.showinfo("Image Sorter", f"There's no photo folder for {store} {unit} yet.\n"
-                                "(After a Preview, photos aren't moved until you click Sort.)",
-                                parent=self.winfo_toplevel())
+            sheet_ui.info(self.winfo_toplevel(), f"No photo folder for {store} {unit} yet",
+                          "After a Preview, photos aren't moved until you click Sort.")
             return
         for d in dirs[:5]:
             if sys.platform == "win32":
@@ -520,7 +544,7 @@ class App:
         text = self.folder.get().strip()
         folder = Path(text).expanduser() if text else None
         if not folder or not folder.is_dir():
-            messagebox.showwarning("Image Sorter", "Please choose a folder first.")
+            sheet_ui.warn(self.root, "Choose a folder first", "Click Browse… and pick the folder of photos to sort.")
             return None
         return folder.resolve()
 
@@ -542,10 +566,14 @@ class App:
         folder = self.get_folder()
         if not folder:
             return
-        if not dry_run and not messagebox.askyesno(
-                "Image Sorter", f"Sort the images in:\n{folder}\n\nFiles will be moved into subfolders."):
+        if not dry_run:
+            sheet_ui.ask(self.root, "Sort these photos?",
+                         f"{folder}\n\nThe photos will be moved into store folders.",
+                         lambda yes: yes and self.start_run(folder, dry_run), yes="Sort")
             return
+        self.start_run(folder, dry_run)
 
+    def start_run(self, folder, dry_run):
         self.preview_btn.configure(state="disabled")
         self.sort_btn.configure(state="disabled")
         self.log(f"\n{'Preview of' if dry_run else 'Sorting'} {folder}")

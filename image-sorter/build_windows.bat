@@ -8,8 +8,11 @@ set EXTRA=
 if exist sheet_url.txt set EXTRA=--add-data "sheet_url.txt;."
 python -m pip install --upgrade pyinstaller -r requirements.txt || goto :error
 python -m PyInstaller --noconfirm --onefile --windowed --collect-submodules winrt %EXTRA% --icon icon.ico --name ImageSorter image_sorter_app.py || goto :error
+set LCEXTRA=%EXTRA%
+if exist sharepoint_url.txt set LCEXTRA=%LCEXTRA% --add-data "sharepoint_url.txt;."
+python -m PyInstaller --noconfirm --onefile --windowed %LCEXTRA% --add-data "license_icon.ico;." --icon license_icon.ico --name "License Checker" license_checker_app.py || goto :error
 echo.
-echo Done! Your program is at: %~dp0dist\ImageSorter.exe
+echo Done! Your programs are at: %~dp0dist\ImageSorter.exe and %~dp0dist\License Checker.exe
 pause
 exit /b 0
 
