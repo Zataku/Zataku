@@ -1,60 +1,63 @@
 #!/usr/bin/env python3
-"""Sort images in a folder into subfolders of 2 consecutive filename numbers,
-named after the store label (e.g. "MCD7958DT") found in either photo.
+"""Sort MCD QA photos in a folder into one folder per store unit, e.g. "7958 DT".
 
-Example: IMG_0735.jpg + IMG_0736.jpg -> 7958/
-         IMG_0737.jpg + IMG_0738.jpg -> 8120/
+Every photo is read on its own (see store_ocr.py): the green label "MCD7958DT",
+the ATP admin screen's device name "DBLC7958DT", or the scale screen's
+"Cloud (n°7958)". Photos are never paired by file number, so a store with 1, 3
+or 5 photos doesn't shift the stores after it.
 
-Pairs from the same store share one folder. A pair where no label can be read
-goes into NO_STORE_IMG_0735-0736/ for a manual look. If the two photos show
-different stores, each goes to its own store's folder.
+A photo with no readable label goes with the next labelled photo taken within
+15 minutes, otherwise with the previous labelled photo within 15 minutes,
+otherwise into NO_STORE/ for a manual look.
 
-An image whose neighbour number is missing (e.g. IMG_0306 when there's no
-IMG_0307) goes into a folder by itself, IMG_0306/. So does a duplicate: a file
-with the same content as another, or a number that's already been sorted
-(e.g. "IMG_0735 (1).jpg"); those get a DUPLICATE_ prefix.
+DT or DEL comes from the photo's own label; otherwise from the nearest photo of
+the same store that shows it. Without either the folder is just the number.
 
-Videos are left unsorted in the main folder. Files sharing a name (e.g.
-IMG_0735.HEIC and IMG_0735.DNG) count as one image and move together. The
-newest unpaired image stays put until its partner arrives (use --all to give
-it its own folder anyway).
+Every run reads the live Acrelec Assets Draft sheet (McDonald's tab; see
+sheet_check.py), or its last saved copy when offline, and checks every store
+against it: a store not on it goes into "CHECK_7958 DT/" instead, since that's
+usually a misread digit.
+
+Duplicates are found by file content only (an identical copy of a photo in the
+folder or already sorted), never by file number, and go into DUPLICATES/.
+Videos (.mov, .mp4, Live Photo clips) are left in the main folder.
 
 Usage:
-    python3 sort_images.py                   # watch ~/Image Inbox, sort new uploads (Ctrl+C to stop)
-    python3 sort_images.py /path/to/folder   # watch a different folder
-    python3 sort_images.py --once            # sort once and exit
-    python3 sort_images.py --once --dry-run  # just show what would happen
+    python sort_images.py FOLDER              # watch the folder, sort new uploads (Ctrl+C to stop)
+    python sort_images.py FOLDER --once       # sort once and exit
+    python sort_images.py FOLDER --dry-run    # just show what would happen
 """
 import argparse
+import csv
 import hashlib
 import re
 import shutil
+import sys
 import time
 from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 
-from store_ocr import store_number
+import sheet_check
+from store_ocr import store_label
 
 DEFAULT_FOLDER = Path.home() / "Image Inbox"
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".tif", ".tiff",
               ".bmp", ".webp", ".dng", ".cr2", ".nef", ".arw"}
-# Videos (.mov, .mp4, ...) aren't in the list, so they stay loose in the folder.
 # Formats the OCR reads most reliably come first; raw files are a last resort.
 OCR_ORDER = [".jpg", ".jpeg", ".png", ".heic", ".heif", ".tif", ".tiff"]
-SETTLE_SECS = 5    # wait until files haven't changed for this long (still uploading)
-POLL_SECS = 3      # how often watch mode checks the folder
+NEIGHBOUR_SECS = 15 * 60   # an unlabelled photo joins a labelled one taken at most this far apart
+SETTLE_SECS = 5            # wait until files haven't changed for this long (still uploading)
+POLL_SECS = 3              # how often watch mode checks the folder
+NO_STORE = "NO_STORE"
+DUPLICATES = "DUPLICATES"
 
 _hash_cache = {}   # (path, size, mtime) -> sha1, so watch mode doesn't rehash
+_EXIF_DATE = re.compile(rb"(20\d\d):([01]\d):([0-3]\d) ([0-2]\d):([0-5]\d):([0-5]\d)")
 
 
 def is_image(f):
     return f.is_file() and f.suffix.lower() in IMAGE_EXTS and not f.name.startswith(".")
-
-
-def image_number(stem):
-    # The first number is the image number: "IMG_0735 2" -> 735, not 2.
-    m = re.search(r"\d+", stem)
-    return int(m.group()) if m else None
 
 
 def file_hash(f):
@@ -69,129 +72,221 @@ def file_hash(f):
     return _hash_cache[key]
 
 
-def pair_name(a, b):
-    num = re.findall(r"\d+", b)
-    return f"{a}-{num[0] if num else b}"
+def taken_time(files):
+    """When the photo was taken: the camera's EXIF date if it has one, else the file's modified time."""
+    for f in files:
+        try:
+            with open(f, "rb") as fh:
+                head = fh.read(256 * 1024)
+        except OSError:
+            continue
+        m = _EXIF_DATE.search(head)  # the first date in the EXIF block is DateTime / DateTimeOriginal
+        if m:
+            try:
+                return datetime(*map(int, m.groups())).timestamp()
+            except ValueError:
+                pass
+    return min(f.stat().st_mtime for f in files)
 
 
-def read_store(files):
-    """Store number from the first of these files (one image, several formats) that has a label."""
+def file_number(stem):
+    m = re.search(r"\d+", stem)
+    return int(m.group()) if m else -1
+
+
+def read_label(files):
+    """(store, type) from the first of these files (one photo, several formats) that has a label."""
     rank = lambda f: OCR_ORDER.index(f.suffix.lower()) if f.suffix.lower() in OCR_ORDER else len(OCR_ORDER)
     for f in sorted(files, key=rank):
-        store = store_number(f)
+        store, kind = store_label(f)
         if store:
-            return store
-    return None
+            return store, kind
+    return None, None
 
 
-def name_by_store(moves, by_stem, log, progress=None):
-    """Rename each pair's folder to the store it shows, e.g. IMG_0735-0736 -> 7958.
+def similar_stores(store, known):
+    """Stores on the list one digit away from a misread number."""
+    out = []
+    for k in known:
+        if len(k) == len(store) and sum(a != b for a, b in zip(k, store)) == 1:
+            out.append(k)
+        elif abs(len(k) - len(store)) == 1:
+            short, long_ = sorted((k, store), key=len)
+            if any(long_[:i] + long_[i + 1:] == short for i in range(len(long_))):
+                out.append(k)
+    return sorted(out)
 
-    progress(done, total) is called after each photo is read, since reading is the slow part.
-    """
-    total = sum(len(group) for name, group in moves if not name.startswith("DUPLICATE_"))
-    done = 0
-    if progress:
-        progress(done, total)
-    named = []
-    for name, group in moves:
-        if name.startswith("DUPLICATE_"):
-            named.append((name, group))
+
+# ---- sorting
+
+def plan(photos):
+    """Fill in store and type for unlabelled photos. photos: dicts with stem, time, store, kind, sorted by time."""
+    for p in photos:
+        p["own"] = bool(p["store"])
+
+    def nearest(i, step):
+        j = i + step
+        while 0 <= j < len(photos):
+            if photos[j]["own"]:
+                return j if abs(photos[j]["time"] - photos[i]["time"]) <= NEIGHBOUR_SECS else None
+            j += step
+        return None
+
+    # Store: own label, else the next labelled photo, else the previous one (both within 15 minutes).
+    # A QA is shot label first, then the screens, so the next label usually starts the next store;
+    # but when a label is only on the screen photo, the photo before it belongs to it.
+    for i, p in enumerate(photos):
+        if p["own"]:
             continue
-        stores = {}
-        for stem in group:
-            try:
-                stores[stem] = read_store(by_stem[stem])
-            except RuntimeError as e:  # no OCR on this computer: keep the number names
-                log(f"Can't read store labels: {e}")
-                return moves
-            done += 1
-            if progress:
-                progress(done, total)
-        found = set(stores.values()) - {None}
-        if len(found) == 1:
-            named.append((found.pop(), group))
-        elif not found:
-            named.append((f"NO_STORE_{name}", group))
-        else:
-            log(f"WARNING {' and '.join(group)} show different stores: "
-                f"{', '.join(sorted(found))}. Each goes to its own store folder.")
-            for stem in group:
-                named.append((stores[stem] or f"NO_STORE_{stem}", [stem]))
-    return named
+        j = nearest(i, 1)
+        if j is None:
+            j = nearest(i, -1)
+        if j is not None:
+            p["store"] = photos[j]["store"]
+
+    # Type: own label, else the nearest photo of the same store that shows one (forward first)
+    for i, p in enumerate(photos):
+        if p["kind"] or not p["store"]:
+            continue
+        for step in (1, -1):
+            j = i + step
+            while 0 <= j < len(photos) and photos[j]["store"] == p["store"]:
+                if photos[j]["own"] and photos[j]["kind"]:
+                    p["kind"] = photos[j]["kind"]
+                    break
+                j += step
+            if p["kind"]:
+                break
+
+
+def folder_name(p, known):
+    if not p["store"]:
+        return NO_STORE
+    name = f"{p['store']} {p['kind']}" if p["kind"] else p["store"]
+    if known is not None and p["store"] not in known:
+        return f"CHECK_{name}"
+    return name
 
 
 def sort_folder(folder, dry_run=False, move_odd=False, settle=0, quiet=False, log=print, progress=None):
+    """Sort the photos in folder. move_odd: also sort trailing unlabelled photos that may still be waiting
+    for their label photo (watch mode leaves them until more photos arrive).
+
+    Returns the sheet check for the app: {"rows", "source", "typed", "untyped", "folder"}, counting
+    photos already in store folders plus the ones this run moves (or, in a preview, would move).
+    Returns None if nothing was checked (still uploading, or watch mode with nothing new)."""
+    folder = Path(folder)
     cutoff = time.time() - settle
     by_stem = defaultdict(list)
     for f in folder.iterdir():
         if is_image(f):
             st = f.stat()
-            # Finder copies keep the original mtime, so check ctime too.
             if max(st.st_mtime, st.st_ctime) > cutoff:
-                return  # something is still uploading; try again next time
+                return None  # something is still uploading; try again next time
             by_stem[f.stem].append(f)
+    if not by_stem and quiet:
+        return None
 
-    # What's already been sorted into subfolders, to catch later duplicates.
-    sorted_numbers, sorted_hashes = set(), set()
+    rows, source = sheet_check.load(log)
+    known = sheet_check.known_stores(rows) if rows is not None else None
+
+    def result(planned=()):
+        typed, untyped = sheet_check.count_photos(folder, planned)
+        return {"rows": rows, "source": source, "typed": typed, "untyped": untyped, "folder": folder}
+
+    if not by_stem:
+        log("No loose photos to sort; showing the photos already in store folders.")
+        return result()
+
+    # Duplicates: identical content to a photo already sorted, or to another loose photo.
+    seen = set()
     for sub in folder.iterdir():
         if sub.is_dir() and not sub.name.startswith("."):
-            for f in sub.iterdir():
+            for f in sub.rglob("*"):
                 if is_image(f):
-                    sorted_numbers.add(image_number(f.stem))
-                    sorted_hashes.add(file_hash(f))
-
+                    seen.add(file_hash(f))
+    moves = []   # (folder name, stem)
+    photos = []
     # Plainest name first, so "IMG_0735" wins over "IMG_0735 (1)".
-    stems = sorted(by_stem, key=lambda s: (image_number(s) is None, image_number(s) or 0, len(s), s))
-    moves = []  # (folder name, [stems])
-    originals = []
-    seen_numbers, seen_hashes = set(sorted_numbers), set(sorted_hashes)
-    for stem in stems:
-        num = image_number(stem)
+    for stem in sorted(by_stem, key=lambda s: (file_number(s), len(s), s)):
         hashes = {file_hash(f) for f in by_stem[stem]}
-        if num in seen_numbers or hashes & seen_hashes:
-            moves.append((f"DUPLICATE_{stem}", [stem]))
+        if hashes & seen:
+            moves.append((DUPLICATES, stem))
         else:
-            originals.append(stem)
-            if num is not None:
-                seen_numbers.add(num)
-        seen_hashes |= hashes
+            photos.append({"stem": stem, "time": taken_time(by_stem[stem])})
+        seen |= hashes
 
-    # Pair consecutive numbers; anything without its neighbour goes alone.
-    i = 0
-    while i < len(originals):
-        a = originals[i]
-        b = originals[i + 1] if i + 1 < len(originals) else None
-        na = image_number(a)
-        if b is not None and na is not None and image_number(b) == na + 1:
-            moves.append((pair_name(a, b), [a, b]))
-            i += 2
-        elif b is None and not move_odd:
+    total = len(photos)
+    if progress:
+        progress(0, total)
+    for n, p in enumerate(photos, 1):
+        try:
+            p["store"], p["kind"] = read_label(by_stem[p["stem"]])
+        except RuntimeError as e:  # no OCR on this computer
+            log(f"Can't read store labels: {e}")
+            return result()
+        if progress:
+            progress(n, total)
+
+    photos.sort(key=lambda p: (p["time"], file_number(p["stem"]), p["stem"]))
+    plan(photos)
+    if photos and not any(p["own"] for p in photos):
+        log("No store labels could be read in any photo.")
+
+    # Watch mode: unlabelled photos at the end may belong to a label photo that hasn't arrived yet.
+    if not move_odd:
+        while photos and not photos[-1]["own"] and time.time() - photos[-1]["time"] < NEIGHBOUR_SECS:
+            p = photos.pop()
             if not quiet:
-                log(f"Leaving {a} in place until its partner arrives.")
-            i += 1
-        else:
-            moves.append((a, [a]))
-            i += 1
+                log(f"Leaving {p['stem']} in place until the next labelled photo arrives.")
 
-    moves = name_by_store(moves, by_stem, log, progress)
+    for p in photos:
+        moves.append((folder_name(p, known), p["stem"]))
+        if known is not None and p["store"] and p["own"]:
+            if p["store"] not in known:
+                near = similar_stores(p["store"], known)
+                hint = f" Maybe {' or '.join(near)}?" if near else ""
+                log(f"WARNING {p['stem']}: store {p['store']} isn't on the store list.{hint}")
+            elif p["kind"] and known[p["store"]] and p["kind"] not in known[p["store"]]:
+                log(f"WARNING {p['stem']}: store {p['store']} is {p['kind']} here, but the list only has "
+                    f"{'/'.join(sorted(known[p['store']]))}.")
+        if not p["store"]:
+            log(f"{p['stem']}: no label, and no labelled photo within 15 minutes.")
 
-    for name, group in moves:
+    # Count before moving: a preview counts what would move, a sort counts what is about to.
+    planned = defaultdict(int)
+    for name, stem in moves:
+        planned[name] += sum(1 for f in by_stem[stem] if not (folder / name / f.name).exists())
+    report = result(planned.items())
+
+    summary = defaultdict(int)
+    for name, stem in moves:
         dest = folder / name
         if not dry_run:
             dest.mkdir(exist_ok=True)
-        for stem in group:
-            for f in by_stem[stem]:
-                target = dest / f.name
-                if target.exists():
-                    log(f"SKIP {f.name}: already exists in {dest.name}/")
-                    continue
-                log(f"{f.name} -> {dest.name}/")
-                if not dry_run:
-                    shutil.move(str(f), str(target))
+        for f in by_stem[stem]:
+            target = dest / f.name
+            if target.exists():
+                log(f"SKIP {f.name}: already exists in {dest.name}/")
+                continue
+            log(f"{f.name} -> {dest.name}/")
+            summary[name] += 1
+            if not dry_run:
+                shutil.move(str(f), str(target))
 
-    if not moves and not quiet:
+    if summary:
+        stores = [n for n in summary if n not in (NO_STORE, DUPLICATES)]
+        log(f"\n{sum(summary.values())} files into {len(stores)} store folders"
+            + "".join(f", {summary[n]} {n}" for n in (NO_STORE, DUPLICATES) if n in summary) + ".")
+        few = [n for n in stores if summary[n] < 2 and not n.startswith("CHECK_")]
+        if few:
+            log("Only 1 photo: " + ", ".join(sorted(few)))
+        checks = [n for n in stores if n.startswith("CHECK_")]
+        if checks:
+            log("Not on the store list (check the label): " + ", ".join(sorted(checks)))
+    elif not quiet:
         log("Nothing to sort.")
+    return report
 
 
 def main():
@@ -199,20 +294,19 @@ def main():
     p.add_argument("folder", type=Path, nargs="?", default=DEFAULT_FOLDER)
     p.add_argument("--once", action="store_true", help="sort once and exit instead of watching")
     p.add_argument("--dry-run", action="store_true", help="show moves without doing them (implies --once)")
-    p.add_argument("--all", action="store_true", help="also give the newest unpaired image its own folder")
     args = p.parse_args()
 
     folder = args.folder.expanduser().resolve()
     folder.mkdir(parents=True, exist_ok=True)
 
     if args.once or args.dry_run:
-        sort_folder(folder, args.dry_run, args.all)
+        sort_folder(folder, args.dry_run, move_odd=True)
         return
 
     print(f"Watching {folder} — drop images in to sort them. Press Ctrl+C to stop.")
     try:
         while True:
-            sort_folder(folder, move_odd=args.all, settle=SETTLE_SECS, quiet=True)
+            sort_folder(folder, settle=SETTLE_SECS, quiet=True)
             time.sleep(POLL_SECS)
     except KeyboardInterrupt:
         print("\nStopped.")

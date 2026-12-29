@@ -1,8 +1,8 @@
 """Image Sorter — pick a folder of images and sort it.
 
-Images are sorted into folders of 2 consecutive numbers, each named after the
-store label in the photos (see sort_images.py for the rules). Preview shows
-what would happen without moving anything.
+Each photo's store label is read on its own and the photo goes into a folder
+per store unit, e.g. "7958 DT" (see sort_images.py for the rules). Preview
+shows what would happen without moving anything.
 
 The window is styled after the "Upload Data" task in Among Us.
 """
@@ -15,8 +15,9 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, scrolledtext
+from tkinter import filedialog, messagebox, scrolledtext, ttk
 
+import sheet_check
 import sounds
 from sort_images import sort_folder
 
@@ -234,34 +235,227 @@ class Button(tk.Button):
                          highlightthickness=2, highlightbackground=OUTLINE)
 
 
+# Sheet check look: state -> (label, text colour, badge colour)
+STATE_STYLE = {
+    "ok": ("Complete", "#6fcf97", "#2f7d4f"),
+    "one": ("1 of 2", "#f2c94c", "#a87b12"),
+    "none": ("Missing", "#ff7b72", "#b3403a"),
+    "optional": ("RMA · optional", "#9aa0a6", "#4d535b"),
+    "notdue": ("Not due yet", "#9aa0a6", "#4d535b"),
+}
+BADGE_TEXT = {"ok": "complete", "one": "1 of 2", "none": "missing", "optional": "RMA", "notdue": "not due"}
+UI = "Segoe UI"
+CARD = "#24272c"
+STRIPE_A, STRIPE_B = "#202328", "#262a30"
+MUTED = "#9aa0a6"
+
+
+class SheetPanel(tk.Frame):
+    """The live Acrelec sheet, one row per unit, coloured by whether it has its 2 QA photos.
+    Sits on the right of the main window and fills in after every Preview/Sort."""
+
+    def __init__(self, master):
+        super().__init__(master, bg=BG)
+        self.data, self.units, self.state_filter = None, [], None
+
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure("Sheet.Treeview", background=STRIPE_A, fieldbackground=STRIPE_A, foreground=FG,
+                        rowheight=28, font=(UI, 10), borderwidth=0, relief="flat")
+        style.configure("Sheet.Treeview.Heading", background="#33373d", foreground="#c9cdd2",
+                        font=(UI, 10, "bold"), relief="flat", borderwidth=0, padding=(6, 7))
+        style.map("Sheet.Treeview.Heading", background=[("active", "#3c4148")])
+        style.map("Sheet.Treeview", background=[("selected", "#35506b")], foreground=[("selected", "white")])
+        style.layout("Sheet.Treeview", [("Sheet.Treeview.treearea", {"sticky": "nswe"})])
+        style.configure("Sheet.Vertical.TScrollbar", troughcolor=STRIPE_A, background="#3c4148",
+                        bordercolor=STRIPE_A, arrowcolor=MUTED, lightcolor="#3c4148", darkcolor="#3c4148")
+        style.configure("Sheet.TCombobox", fieldbackground=FIELD, background="#3c4148", foreground=FG,
+                        arrowcolor=FG, bordercolor="#44484f", lightcolor=FIELD, darkcolor=FIELD, padding=4)
+        style.map("Sheet.TCombobox", fieldbackground=[("readonly", FIELD)], foreground=[("readonly", FG)],
+                  selectbackground=[("readonly", FIELD)], selectforeground=[("readonly", FG)])
+        self.option_add("*TCombobox*Listbox.background", FIELD)
+        self.option_add("*TCombobox*Listbox.foreground", FG)
+        self.option_add("*TCombobox*Listbox.selectBackground", "#35506b")
+        self.option_add("*TCombobox*Listbox.font", (UI, 10))
+
+        # Header
+        head = tk.Frame(self, bg=BG)
+        head.pack(fill="x", padx=18, pady=(18, 0))
+        tk.Label(head, text="Acrelec sheet check", bg=BG, fg="white", font=(UI, 17, "bold")).pack(side="left")
+        self.live = tk.Label(head, text="", bg=BG, font=(UI, 9, "bold"))
+        self.live.pack(side="left", padx=12, pady=(6, 0))
+        self.source = tk.Label(self, bg=BG, fg=MUTED, font=(UI, 9), anchor="w", justify="left")
+        self.source.pack(fill="x", padx=18, pady=(2, 10))
+
+        # Count badges; click one to show only those rows
+        self.badges = tk.Frame(self, bg=BG)
+        self.badges.pack(fill="x", padx=18, pady=(0, 10))
+
+        # Filters
+        bar = tk.Frame(self, bg=CARD, highlightthickness=0)
+        bar.pack(fill="x", padx=18)
+        inner = tk.Frame(bar, bg=CARD)
+        inner.pack(fill="x", padx=12, pady=8)
+        label = dict(bg=CARD, fg="#c9cdd2", font=(UI, 10))
+        tk.Label(inner, text="Staged month", **label).pack(side="left")
+        self.month = tk.StringVar(value="All")
+        self.month_box = ttk.Combobox(inner, textvariable=self.month, state="readonly", width=9,
+                                      style="Sheet.TCombobox", font=(UI, 10))
+        self.month_box.pack(side="left", padx=(8, 18))
+        self.month_box.bind("<<ComboboxSelected>>", lambda e: (self.month_box.selection_clear(), self.fill()))
+        self.missing = tk.BooleanVar()
+        tk.Checkbutton(inner, text="Missing only", variable=self.missing, command=self.fill, bg=CARD, fg="#c9cdd2",
+                       selectcolor=FIELD, activebackground=CARD, activeforeground="white", bd=0,
+                       highlightthickness=0, font=(UI, 10), cursor="hand2").pack(side="left")
+        self.search = tk.StringVar()
+        self.search.trace_add("write", self.fill)
+        tk.Entry(inner, textvariable=self.search, width=10, bg=FIELD, fg=FG, insertbackground=FG, relief="flat",
+                 font=(UI, 10), highlightthickness=1, highlightbackground="#44484f",
+                 highlightcolor="#8fb3d9").pack(side="right", ipady=4)
+        tk.Label(inner, text="Find store", **label).pack(side="right", padx=(0, 8))
+
+        # Table
+        table = tk.Frame(self, bg="#33373d")
+        table.pack(fill="both", expand=True, padx=18, pady=(10, 6))
+        cols = [("store", "Store", 80, "center"), ("unit", "Unit", 60, "center"),
+                ("staged", "Staged", 105, "center"), ("status", "Status", 130, "w"),
+                ("photos", "Photos", 70, "center"), ("check", "QA photos", 150, "w")]
+        self.tree = ttk.Treeview(table, columns=[c[0] for c in cols], show="headings", style="Sheet.Treeview")
+        for key, title, width, anchor in cols:
+            self.tree.heading(key, text=title, anchor=anchor)
+            self.tree.column(key, width=width, anchor=anchor, minwidth=50)
+        for state, (_, colour, _) in STATE_STYLE.items():
+            self.tree.tag_configure(state, foreground=colour)
+        self.tree.tag_configure("a", background=STRIPE_A)
+        self.tree.tag_configure("b", background=STRIPE_B)
+        scroll = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview, style="Sheet.Vertical.TScrollbar")
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.tree.pack(side="left", fill="both", expand=True, padx=(1, 0), pady=1)
+        scroll.pack(side="right", fill="y", pady=1, padx=(0, 1))
+        self.tree.bind("<Double-1>", self.open_unit)
+
+        self.empty = tk.Label(self.tree, text="Choose a folder and click Preview\nto check it against the live sheet.",
+                              bg=STRIPE_A, fg=MUTED, font=(UI, 12))
+        self.empty.place(relx=0.5, rely=0.4, anchor="center")
+
+        tk.Label(self, text="Click a badge to filter   ·   Double-click a row to open that store's photo folder",
+                 bg=BG, fg=MUTED, font=(UI, 9)).pack(anchor="w", padx=18, pady=(0, 14))
+        self.source.configure(text="Every Preview and Sort reads the live Acrelec Assets Draft sheet.")
+        self.draw_badges({})
+
+    def draw_badges(self, counts, total=None):
+        for w in self.badges.winfo_children():
+            w.destroy()
+
+        def badge(text, colour, state):
+            active = self.state_filter == state
+            b = tk.Label(self.badges, text=text, bg=colour, fg="white", font=(UI, 10, "bold"), padx=12, pady=4,
+                         cursor="hand2", relief="flat", highlightthickness=2,
+                         highlightbackground="white" if active else BG)
+            b.pack(side="left", padx=(0, 8))
+            b.bind("<Button-1>", lambda e: self.set_filter(state))
+
+        badge(f"{total if total is not None else '–'}  units", "#3c4148", None)
+        for state in STATE_STYLE:
+            badge(f"{counts.get(state, '–')}  {BADGE_TEXT[state]}", STATE_STYLE[state][2], state)
+
+    def set_filter(self, state):
+        self.state_filter = None if self.state_filter == state else state
+        self.fill()
+
+    def show(self, data):
+        self.data = data
+        self.units = sheet_check.report(data["rows"], data["typed"], data["untyped"])
+        months = sorted({u["staged"].strftime("%Y-%m") for u in self.units if u["staged"]}, reverse=True)
+        self.month_box["values"] = ["All"] + months
+        if self.month.get() not in self.month_box["values"]:
+            self.month.set("All")
+        live = data["source"].startswith("live")
+        self.live.configure(text="●  LIVE" if live else "●  SAVED COPY", fg="#6fcf97" if live else "#f2c94c")
+        self.source.configure(text=f"{data['source'][0].upper()}{data['source'][1:]}\n"
+                                   f"Photos in {data['folder']}  (store folders + this run)")
+        self.empty.place_forget()
+        self.fill()
+
+    def fill(self, *_):
+        self.tree.delete(*self.tree.get_children())
+        month, query = self.month.get(), self.search.get().strip()
+        in_month = [u for u in self.units
+                    if month == "All" or (u["staged"] and u["staged"].strftime("%Y-%m") == month)]
+        row = 0
+        for i, u in enumerate(in_month):
+            if self.missing.get() and u["state"] not in ("one", "none"):
+                continue
+            if self.state_filter and u["state"] != self.state_filter:
+                continue
+            if query and not u["store"].startswith(query):
+                continue
+            staged = f"{u['staged']:%b %d, %Y}" if u["staged"] else "no date"
+            mark = {"ok": "✔", "one": "◐", "none": "✖"}.get(u["state"], "○")
+            self.tree.insert("", "end", iid=str(i), tags=(u["state"], "ab"[row % 2]), values=(
+                u["store"], u["unit"] if u["unit"] != "?" else "–", staged, u["status"] or "–",
+                u["photos"], f"{mark}  {STATE_STYLE[u['state']][0]}"))
+            row += 1
+        if self.data:
+            self.draw_badges({s: sum(1 for u in in_month if u["state"] == s) for s in STATE_STYLE}, len(in_month))
+
+    def open_unit(self, _event):
+        item = self.tree.focus()
+        if not item or not self.data:
+            return
+        store, unit = self.tree.item(item, "values")[:2]
+        root = Path(self.data["folder"])
+        names = {f"{store} {unit}", store} if unit in ("DT", "DEL") else None
+        dirs = [d for d in [root] + [p for p in root.rglob("*") if p.is_dir()]
+                if (d.name in names if names else d.name.split(" ")[0] == store
+                    and sheet_check.UNIT_FOLDER.match(d.name))]
+        if not dirs:
+            messagebox.showinfo("Image Sorter", f"There's no photo folder for {store} {unit} yet.\n"
+                                "(After a Preview, photos aren't moved until you click Sort.)",
+                                parent=self.winfo_toplevel())
+            return
+        for d in dirs[:5]:
+            if sys.platform == "win32":
+                os.startfile(d)
+            else:
+                subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", str(d)])
+
+
 class App:
     def __init__(self, root):
         self.root = root
         self.messages = queue.Queue()
 
         root.title("Image Sorter")
-        root.geometry("720x680")
-        root.minsize(720, 560)
+        root.geometry("1440x700")
+        root.minsize(1240, 560)
         root.configure(bg=BG)
 
-        self.panel = UploadPanel(root)
-        self.panel.pack(pady=(16, 8))
+        # One page: the sorter on the left, the live sheet check on the right
+        left = tk.Frame(root, bg=BG)
+        left.pack(side="left", fill="y")
+        tk.Frame(root, bg="#44484f", width=2).pack(side="left", fill="y", pady=16)
+        self.sheet = SheetPanel(root)
+        self.sheet.pack(side="left", fill="both", expand=True)
 
-        tk.Label(root, text="Choose a folder of images to sort into store folders:",
-                 bg=BG, fg=FG, font=("Consolas", 10)).pack(anchor="w", padx=20, pady=(4, 4))
+        self.panel = UploadPanel(left)
+        self.panel.pack(pady=(16, 8), padx=20)
 
-        row = tk.Frame(root, bg=BG)
+        tk.Label(left, text="Choose a folder of images to sort into store folders:",
+                 bg=BG, fg="#c9cdd2", font=(UI, 10)).pack(anchor="w", padx=20, pady=(4, 6))
+
+        row = tk.Frame(left, bg=BG)
         row.pack(fill="x", padx=20)
         self.folder = tk.StringVar()
         self.folder.trace_add("write", lambda *_: self.panel.set_source(
             Path(self.folder.get().strip()).name or "Photos"))
         tk.Entry(row, textvariable=self.folder, bg=FIELD, fg=FG, insertbackground=FG,
-                 relief="flat", font=("Consolas", 10), highlightthickness=1,
+                 relief="flat", font=(UI, 10), highlightthickness=1,
                  highlightbackground="#555a61", highlightcolor="#8fb3d9").pack(
             side="left", fill="x", expand=True, ipady=5)
         Button(row, "Browse…", self.browse).pack(side="left", padx=(8, 0))
 
-        buttons = tk.Frame(root, bg=BG)
+        buttons = tk.Frame(left, bg=BG)
         buttons.pack(fill="x", padx=20, pady=10)
         self.preview_btn = Button(buttons, "Preview", lambda: self.run(dry_run=True))
         self.preview_btn.pack(side="left")
@@ -270,8 +464,8 @@ class App:
         self.sort_btn.pack(side="left", padx=8)
         Button(buttons, "Open folder", self.open_folder).pack(side="right")
 
-        self.log_box = scrolledtext.ScrolledText(root, height=8, state="disabled", wrap="word",
-                                                 bg=FIELD, fg="#cfd3d8", font=("Consolas", 10),
+        self.log_box = scrolledtext.ScrolledText(left, height=8, state="disabled", wrap="word",
+                                                 bg=CARD, fg="#cfd3d8", font=("Consolas", 9), padx=10, pady=8,
                                                  relief="flat", insertbackground=FG)
         self.log_box.pack(fill="both", expand=True, padx=20, pady=(0, 16))
 
@@ -309,6 +503,9 @@ class App:
                 self.panel.set_progress(1.0)
                 self.panel.set_status(f"Finished in {format_duration(time.monotonic() - self.run_start)}.")
                 sounds.play("complete")
+                continue
+            if isinstance(msg, tuple) and msg[0] == "report":
+                self.sheet.show(msg[1])
                 continue
             if isinstance(msg, tuple):
                 self.show_progress(*msg[1:])
@@ -361,8 +558,10 @@ class App:
         def work():
             try:
                 # One-off sort: a leftover image gets its own folder instead of waiting.
-                sort_folder(folder, dry_run=dry_run, move_odd=True, log=self.log, progress=self.progress)
+                report = sort_folder(folder, dry_run=dry_run, move_odd=True, log=self.log, progress=self.progress)
                 self.log("Preview done — nothing was moved." if dry_run else "Done!")
+                if report and report["rows"] is not None:
+                    self.messages.put(("report", report))
             except Exception as e:
                 self.log(f"Error: {e}")
             self.messages.put(None)

@@ -5,7 +5,8 @@ beyond the Python packages in requirements.txt:
     macOS:   Apple Vision      (pyobjc-framework-Vision, pyobjc-framework-Quartz)
     Windows: Windows.Media.Ocr (winrt-* packages)
 
-    store_number(path) -> "7958", or None if no label could be read.
+    store_label(path)  -> ("7958", "DT"), or (None, None) if no label could be read.
+    store_number(path) -> "7958", or None.
 """
 import re
 import sys
@@ -23,8 +24,8 @@ SCREEN_PATTERNS = [
 ]
 
 
-def find_store(lines):
-    """Return the store number from OCR'd lines, or None."""
+def find_label(lines):
+    """Return (store number, "DT"/"DEL" or None) from OCR'd lines, or (None, None)."""
     # The label wins, then the screens. Check each line alone, then all text
     # joined, in case the text was split.
     for pattern in [LABEL_PATTERN] + SCREEN_PATTERNS:
@@ -32,8 +33,16 @@ def find_store(lines):
             for match in pattern.finditer(text):
                 digits = match.group(1).upper().translate(LOOKALIKES)
                 if len(digits) >= 3 and digits.isdigit():
-                    return digits
-    return None
+                    kind = None
+                    if match.lastindex and match.lastindex >= 2:
+                        kind = re.sub(r"\s", "", match.group(2)).upper()
+                    return digits, kind
+    return None, None
+
+
+def find_store(lines):
+    """Return the store number from OCR'd lines, or None."""
+    return find_label(lines)[0]
 
 
 if sys.platform == "darwin":
@@ -59,22 +68,22 @@ if sys.platform == "darwin":
                 lines.append(str(candidates[0].string()))
         return lines
 
-    def store_number(path):
+    def store_label(path):
         source = Quartz.CGImageSourceCreateWithURL(NSURL.fileURLWithPath_(str(path)), None)
         if source is None:
-            return None
+            return None, None
         image = Quartz.CGImageSourceCreateImageAtIndex(source, 0, None)
         if image is None:
-            return None
+            return None, None
         props = Quartz.CGImageSourceCopyPropertiesAtIndex(source, 0, None) or {}
         exif = int(props.get(Quartz.kCGImagePropertyOrientation, 1))
 
         # Labels can be photographed sideways or upside down, so try every rotation.
         for orientation in dict.fromkeys([exif] + ROTATIONS):
-            store = find_store(_recognize_lines(image, orientation))
-            if store:
-                return store
-        return None
+            found = find_label(_recognize_lines(image, orientation))
+            if found[0]:
+                return found
+        return None, None
 
 elif sys.platform == "win32":
     import asyncio
@@ -129,19 +138,24 @@ elif sys.platform == "win32":
                 imaging.ExifOrientationMode.IGNORE_EXIF_ORIENTATION,
                 imaging.ColorManagementMode.DO_NOT_COLOR_MANAGE)
             result = await engine.recognize_async(bitmap)
-            store = find_store([line.text for line in result.lines])
-            if store:
-                return store
-        return None
+            found = find_label([line.text for line in result.lines])
+            if found[0]:
+                return found
+        return None, None
 
-    def store_number(path):
+    def store_label(path):
         try:
             return asyncio.run(_store_number(path))
         except ImportError as e:
             raise RuntimeError(f"Windows OCR packages are missing ({e}). Run: pip install -r requirements.txt")
         except OSError:
-            return None  # a format Windows can't decode, e.g. HEIC without the HEIF extension
+            return None, None  # a format Windows can't decode, e.g. HEIC without the HEIF extension
 
 else:
-    def store_number(path):
+    def store_label(path):
         raise RuntimeError("Reading store labels needs macOS or Windows.")
+
+
+def store_number(path):
+    """Just the store number, e.g. "7958", or None."""
+    return store_label(path)[0]
